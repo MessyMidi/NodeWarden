@@ -140,6 +140,33 @@ test('invalid bulk requests are rejected without changing vault items', async (c
   assert.equal((await f.storage.getCipherForUser(id, owner))?.deletedAt, null);
 });
 
+test('an encrypted TOTP edit accepts a whole-second revision for the current cipher', async (ctx) => {
+  const f = await fixture(ctx);
+  await f.storage.saveCipher({ ...f.base, updatedAt: '2026-10-04T00:00:00.123Z' });
+  const seed = 'A'.repeat(16);
+  const totp = await encrypt(seed);
+  const response = await f.route(`/api/ciphers/${id}`, 'PUT', {
+    type: f.base.type, name: f.base.name, notes: f.base.notes,
+    login: { ...f.base.login, totp }, lastKnownRevisionDate: '2026-10-04T00:00:00Z',
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal((await response.json() as any).login.totp, totp);
+  const saved = await f.storage.getCipherForUser(id, owner);
+  assert.equal(await decryptStr(saved!.login!.totp!, enc, mac), seed);
+  assert.equal(saved?.login?.username, f.base.login.username);
+  assert.equal(saved?.login?.password, f.base.login.password);
+});
+
+test('a whole-second revision from a previous second still conflicts', async (ctx) => {
+  const f = await fixture(ctx);
+  await f.storage.saveCipher({ ...f.base, updatedAt: '2026-10-04T00:00:01.001Z' });
+  const response = await f.route(`/api/ciphers/${id}`, 'PUT', {
+    name: await encrypt('Stale title'), lastKnownRevisionDate: '2026-10-04T00:00:00Z',
+  });
+  assert.equal(response.status, 400);
+  assert.equal((await f.storage.getCipherForUser(id, owner))?.name, f.base.name);
+});
+
 test('stale updates less than a second apart cannot bypass checks with attachment metadata', async (ctx) => {
   const f = await fixture(ctx);
   await f.storage.saveAttachment(f.attachment);
